@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>끝없는 계단 대결</title>
+<meta name="claude:search" content="끝없이 이어지는 계단을 오르는 아케이드 게임. K키로 오르고 D키로 방향을 바꾸며, 캐릭터를 고르고 체력바가 다 닳기 전에 최고 층수에 도전한다. AI 또는 방 코드로 친구와 1대1 대결도 할 수 있다. 무한의 계단 스타일.">
+<link href="https://fonts.googleapis.com/css2?family=Jua&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;--bg:#dcecff;--ink:#1d2b53;--panel:#fff;color-scheme:light;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#111a33;--ink:#eef2ff;--panel:#223058;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#111a33;--ink:#eef2ff;--panel:#223058;color-scheme:dark}
+*{box-sizing:inherit}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:Jua,sans-serif;touch-action:manipulation;user-select:none}
+main{height:100%;max-width:440px;margin:auto;display:flex;flex-direction:column;gap:8px;padding:10px}
+.top{display:flex;justify-content:space-between;font-size:20px}
+#floor{font-size:34px}
+.bar{height:20px;border:3px solid var(--ink);border-radius:12px;overflow:hidden;background:var(--panel)}
+#hp{height:100%;width:100%}
+.stage{flex:1;position:relative;min-height:0}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#menu{position:absolute;inset:auto 0 0;background:var(--panel);border-radius:16px;padding:12px;text-align:center}
+#msg{font-size:22px;margin-bottom:8px}
+.chars,.ctrl{display:flex;gap:8px}
+button{font:inherit;color:var(--ink);background:var(--panel);border:3px solid var(--ink);border-radius:14px;flex:1;padding:12px;font-size:20px;cursor:pointer}
+.chars button{font-size:32px;padding:6px}
+.chars button[aria-pressed="true"]{background:#ffd23f}
+.row{display:flex;gap:8px;margin-top:8px}
+.row button{padding:8px;font-size:18px}
+#code{flex:1;min-width:0;font:inherit;font-size:20px;text-align:center;border:3px solid var(--ink);border-radius:14px;background:var(--panel);color:var(--ink)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><div id="floor">0층</div><div id="best"></div></div>
+  <div class="bar"><div id="hp"></div></div>
+  <div class="stage">
+    <canvas id="c"></canvas>
+    <div id="menu">
+      <div id="msg">캐릭터를 골라 주세요</div>
+      <div class="chars" id="chars"></div>
+      <div id="modes">
+        <div class="row">AI 대결 <button data-ai="0">쉬움</button><button data-ai="1">보통</button><button data-ai="2">어려움</button></div>
+        <div class="row"><input id="code" inputmode="numeric" maxlength="4" placeholder="방 코드 4자리" aria-label="방 코드"><button id="join">친구와 대결</button></div>
+        <div class="row"><button id="solo">혼자 연습</button></div>
+      </div>
+      <div class="row" id="after" hidden><button id="again">다시 하기</button><button id="home">처음으로</button></div>
+    </div>
+  </div>
+  <div class="ctrl">
+    <button id="bd">방향 전환 (D)</button>
+    <button id="bk">오르기 (K)</button>
+  </div>
+</main>
+<script>
+const $=id=>document.getElementById(id), cv=$('c'), g=cv.getContext('2d');
+const CHARS=['🐱','🐶','🐰','🐧','🤖'];
+let pick=0,best=0,seq,pos,dir,hp,last,state='menu',cam={x:0,y:0},overAt=0;
+try{best=+localStorage.getItem('stairs-best')||0;pick=+localStorage.getItem('stairs-char')||0}catch(e){}
+
+CHARS.forEach((c,i)=>{
+  const b=document.createElement('button');
+  b.textContent=c;
+  b.onclick=()=>{pick=i;mark();try{localStorage.setItem('stairs-char',i)}catch(e){}};
+  $('chars').append(b);
+});
+function mark(){[...$('chars').children].forEach((b,i)=>b.setAttribute('aria-pressed',i===pick))}
+
+let mode='solo',level=1,rnd=Math.random,room=null,api=null,m=1,joined=0,countEnd=0,lost=0,foe=null,aiNext=0,max=0;
+const AI=[[.36,.02],[.26,.009],[.18,.003]];
+function seeded(str){let a=2166136261;for(const c of str)a=Math.imul(a^c.charCodeAt(0),16777619);
+  return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t^=t+Math.imul(t^t>>>7,61|t);return((t^t>>>14)>>>0)/4294967296}}
+function grow(){
+  max=Math.max(max,pos,foe?foe.n:0);
+  while(seq.length<max+30){
+    const prev=seq[seq.length-1]||1;
+    seq.push(seq.length&&rnd()<.35?-prev:prev);
+  }
+}
+function xAt(n){let x=0;for(let i=0;i<n;i++)x+=seq[i];return x}
+let here={x:0,y:0};
+function send(p){if(room)room.presence(p).catch(()=>{})}
+function reset(){
+  rnd=mode==='net'?seeded($('code').value+':'+m):Math.random;
+  seq=[];pos=0;max=0;hp=100;last=0;lost=0;grow();dir=seq[0];cam={x:0,y:0};here={x:0,y:0};
+  $('floor').textContent='0층';$('best').textContent='최고 '+best+'층';
+}
+function panel(text,view){
+  $('msg').textContent=text;$('menu').hidden=!view;
+  $('modes').hidden=$('chars').hidden=view!=='home';
+  $('after').hidden=view==='home';$('again').hidden=view!=='over';
+}
+function home(){
+  if(room){room.leave().catch(()=>{});room=null}
+  state='menu';mode='solo';foe=null;reset();panel('캐릭터와 상대를 골라 주세요','home');
+}
+function play(){
+  state='play';panel('',null);document.activeElement.blur();
+  aiNext=performance.now()+400;
+}
+function prepare(){
+  reset();
+  if(mode==='solo')return play();
+  if(mode==='ai'){foe={n:0,x:0,ch:(pick+1)%CHARS.length,name:'AI'};countEnd=performance.now()+3000;state='count';panel('','count')}
+  else{foe=null;state='wait';send({m,o:0,n:0,ch:pick,t:joined});panel('방 '+$('code').value+'에서 친구를 기다리는 중','wait')}
+}
+function over(why){
+  state='over';
+  if(pos>best){best=pos;try{localStorage.setItem('stairs-best',best)}catch(e){}}
+  $('best').textContent='최고 '+best+'층';
+  panel(why+' '+pos+'층','over');
+}
+function fail(why){send({o:1});over(mode==='solo'?why:'졌어요! '+why)}
+function step(turn){
+  if(state!=='play')return;
+  if(turn)dir=-dir;
+  here.x+=dir;here.y++;
+  if(seq[pos]!==dir)return fail('발을 헛디뎠어요.');
+  pos++;grow();
+  const now=performance.now(),gap=last?(now-last)/1000:1;last=now;
+  hp=Math.min(100,hp+(gap<.2?6:gap<.35?4:gap<.6?2.5:1));
+  $('floor').textContent=pos+'층';
+  send({n:pos});
+}
+function tick(now){
+  if(mode==='net'&&room&&state!=='menu'){
+    const all=room.peers().filter(p=>p.kind==='viewer'&&p.presence.t).sort((a,b)=>a.presence.t-b.presence.t);
+    const me=all.findIndex(p=>p.sameTab);
+    if(me>1){if(state==='wait')$('msg').textContent='방이 꽉 찼어요. 다른 코드를 써 주세요';return}
+    const o=all.slice(0,2).find(p=>!p.sameTab),q=o&&o.presence;
+    if(q){
+      lost=0;
+      if(state==='wait'&&q.m>m){m=q.m;return prepare()}
+      if(q.m===m){
+        const n=Math.min(100000,Math.max(0,q.n|0));
+        foe={n,x:0,ch:q.ch|0,name:'친구'};grow();foe.x=xAt(n);
+        if(state==='wait'&&!q.o){state='count';countEnd=now+3000;panel('','count')}
+      }
+      if(state==='play'&&(q.m>m||(q.m===m&&q.o)))over('이겼어요!');
+    }else if(state==='count'||state==='play'){
+      lost=lost||now;
+      if(now-lost>3000){if(state==='play')over('친구가 나가서 이겼어요!');else prepare()}
+    }
+  }
+  if(state==='count'){
+    const left=Math.ceil((countEnd-now)/1000);
+    if(left<=0)play();else $('msg').textContent=left+'초 뒤 시작!';
+  }
+  if(state==='play'&&mode==='ai'&&now>=aiNext){
+    const [sp,miss]=AI[level];aiNext=now+sp*(700+Math.random()*600);
+    if(Math.random()<miss)return over('이겼어요! AI가 헛디뎠어요.');
+    foe.n++;grow();foe.x=xAt(foe.n);
+  }
+}
+$('solo').onclick=()=>{mode='solo';prepare()};
+document.querySelectorAll('[data-ai]').forEach(b=>b.onclick=()=>{mode='ai';level=+b.dataset.ai;prepare()});
+$('join').onclick=async()=>{
+  const code=$('code').value;
+  if(!/^\d{4}$/.test(code))return $('msg').textContent='방 코드는 숫자 4자리로 적어 주세요';
+  if(!api)return $('msg').textContent='지금은 온라인에 연결할 수 없어요';
+  $('join').disabled=true;
+  try{room=await api.join('stairs-'+code);mode='net';m=1;joined=Date.now();prepare()}
+  catch(e){$('msg').textContent='방에 들어가지 못했어요. 다시 눌러 주세요'}
+  $('join').disabled=false;
+};
+$('again').onclick=()=>{if(mode==='net')m++;prepare()};
+$('home').onclick=home;
+api={join:name=>new Promise((ok,no)=>{
+  const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/?room='+name);
+  let list=[],left=false,opened=false;
+  const r={
+    peers:()=>list,
+    presence:async p=>{if(ws.readyState===1)ws.send(JSON.stringify(p))},
+    leave:async()=>{left=true;ws.close()}
+  };
+  ws.onopen=()=>{opened=true;ok(r)};
+  ws.onmessage=e=>{const d=JSON.parse(e.data);list=d.peers.map(p=>({kind:'viewer',sameTab:p.id===d.you,presence:p.presence}))};
+  ws.onclose=()=>{
+    if(!opened)return no(new Error('closed'));
+    if(!left&&room===r){room=null;home();$('msg').textContent='연결이 끊겼어요. 다시 들어가 주세요'}
+  };
+})};
+addEventListener('keydown',e=>{
+  if(e.code!=='KeyK'&&e.code!=='KeyD')return;
+  e.preventDefault();
+  if(!e.repeat)step(e.code==='KeyD');
+});
+$('bk').onpointerdown=()=>step(false);
+$('bd').onpointerdown=()=>step(true);
+
+let prevT=performance.now();
+function loop(t){
+  const dt=Math.min((t-prevT)/1000,.1);prevT=t;
+  tick(t);
+  if(state==='play'&&(pos>0||mode!=='solo')){
+    hp-=Math.min(8+pos*.06,30)*dt;
+    if(hp<=0){hp=0;fail('체력이 바닥났어요.')}
+  }
+  $('hp').style.width=hp+'%';
+  $('hp').style.background=hp>50?'#3ecf6e':hp>25?'#ffb02e':'#ff4d4d';
+
+  const r=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
+  if(cv.width!==Math.round(w*r)||cv.height!==Math.round(h*r)){cv.width=w*r;cv.height=h*r}
+  g.setTransform(r,0,0,r,0,0);g.clearRect(0,0,w,h);
+  const k=Math.min(1,dt*18);
+  cam.x+=(here.x-cam.x)*k;cam.y+=(here.y-cam.y)*k;
+  const SX=54,SY=34,px=n=>w/2+(n-cam.x)*SX,py=n=>h*.62-(n-cam.y)*SY;
+  let x=0;
+  for(let i=0;i<seq.length;i++){
+    if(i>pos-8&&i<pos+18){
+      const sx=px(x)-32,sy=py(i);
+      g.fillStyle='#7a5c99';g.fillRect(sx,sy,64,18);
+      g.fillStyle='#ffd23f';g.fillRect(sx,sy,64,6);
+    }
+    x+=seq[i];
+  }
+  if(foe){
+    g.globalAlpha=.55;g.font='36px sans-serif';g.textAlign='center';g.textBaseline='bottom';g.fillStyle='#000';
+    g.fillText(CHARS[foe.ch]||CHARS[0],px(foe.x),py(foe.n)+2);g.globalAlpha=1;
+    g.font='18px Jua,sans-serif';g.fillStyle=getComputedStyle(document.body).color;
+    g.fillText(foe.name+' '+foe.n+'층',w/2,24);
+  }
+  g.save();g.translate(px(here.x),py(here.y));
+  if(dir>0)g.scale(-1,1);
+  g.font='42px sans-serif';g.textAlign='center';g.textBaseline='bottom';g.fillStyle='#000';
+  g.fillText(CHARS[pick]||CHARS[0],0,2);
+  g.restore();
+  requestAnimationFrame(loop);
+}
+mark();home();requestAnimationFrame(loop);
+</script>
+</body>
+</html>
